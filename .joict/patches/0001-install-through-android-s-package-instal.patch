@@ -130,6 +130,19 @@ index ebef4a6ef..736d3b66b 100644
      }
  
      @Suppress("DEPRECATION")
+diff --git a/android/app/src/main/res/xml/network_security_config.xml b/android/app/src/main/res/xml/network_security_config.xml
+index 88eb5b53..354e25f1 100644
+--- a/android/app/src/main/res/xml/network_security_config.xml
++++ b/android/app/src/main/res/xml/network_security_config.xml
+@@ -6,7 +6,7 @@
+             <certificates src="user" />
+         </trust-anchors>
+     </base-config>
+-    <domain-config>
++    <domain-config cleartextTrafficPermitted="false">
+         <domain includeSubdomains="true">rustore.ru</domain>
+         <trust-anchors>
+             <certificates src="system" />
 diff --git a/assets/translations/en.json b/assets/translations/en.json
 index 89fd5e350..8d275b525 100644
 --- a/assets/translations/en.json
