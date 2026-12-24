@@ -1,0 +1,8 @@
+# Managed by fork-keeper. Schema: https://github.com/jorisdejosselin/fork-keeper/blob/main/schema/fork.schema.json
+upstream: ImranR98/Obtainium
+why: Android Auto only shows an app from outside Google Play when Android's own package installer installed it as from Google Play; upstream's Shizuku install is recorded as the shell, which hid Horizon Moto on the motorcycle after every update.
+follow: release
+tags: ^v[0-9]+\.[0-9]+\.[0-9]+$
+consumers:
+  - where: Pixel 7 via Obtainium (updates itself)
+    what: Obtainium (dev.imranr.obtainium)
