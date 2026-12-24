@@ -6,3 +6,7 @@ tags: ^v[0-9]+\.[0-9]+\.[0-9]+$
 consumers:
   - where: Pixel 7 via Obtainium (updates itself)
     what: Obtainium (dev.imranr.obtainium)
+patches:
+  - file: 0001-install-through-android-s-package-instal.patch
+    why: Android Auto on the motorcycle only lists an app when Android records Google Play as its installer and the package installer as what started it; an install through Shizuku is recorded as started by the shell.
+    upstream: https://github.com/ImranR98/Obtainium/pull/3614

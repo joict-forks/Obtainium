@@ -1,0 +1,495 @@
+From: fork-keeper
+Subject: [PATCH] Install through Android's package installer with Shizuku
+
+Android Auto on the motorcycle only lists an app when Android records Google Play as its installer and the package installer as what started it; an install through Shizuku is recorded as started by the shell.
+---
+diff --git a/android/app/src/main/kotlin/dev/imranr/obtainium/MainActivity.kt b/android/app/src/main/kotlin/dev/imranr/obtainium/MainActivity.kt
+index ebef4a6ef..736d3b66b 100644
+--- a/android/app/src/main/kotlin/dev/imranr/obtainium/MainActivity.kt
++++ b/android/app/src/main/kotlin/dev/imranr/obtainium/MainActivity.kt
+@@ -92,6 +92,8 @@ class MainActivity : FlutterActivity() {
+     private inner class InstallWatcher(
+         private val methodResult: MethodChannel.Result,
+         private val expectedPackageName: String,
++        /** Runs once the handoff is settled, whichever way. */
++        private val cleanup: () -> Unit = {},
+     ) {
+         var responded = false
+         var focusLost = false
+@@ -122,8 +124,7 @@ class MainActivity : FlutterActivity() {
+             installHandler.removeCallbacks(graceRunnable)
+         }
+ 
+-        fun complete(installed: Boolean, errorCode: Int?) {
+-            if (responded) return
++        private fun settle() {
+             responded = true
+             if (installWatcher === this) {
+                 installWatcher = null
+@@ -133,6 +134,12 @@ class MainActivity : FlutterActivity() {
+                 unregisterReceiver(receiver)
+             } catch (_: Exception) {
+             }
++            cleanup()
++        }
++
++        fun complete(installed: Boolean, errorCode: Int?) {
++            if (responded) return
++            settle()
+             methodResult.success(
+                 mapOf(
+                     "installed" to installed,
+@@ -143,15 +150,7 @@ class MainActivity : FlutterActivity() {
+ 
+         fun completeError(code: String, message: String?) {
+             if (responded) return
+-            responded = true
+-            if (installWatcher === this) {
+-                installWatcher = null
+-            }
+-            installHandler.removeCallbacksAndMessages(null)
+-            try {
+-                unregisterReceiver(receiver)
+-            } catch (_: Exception) {
+-            }
++            settle()
+             methodResult.error(code, message, null)
+         }
+     }
+@@ -216,6 +215,23 @@ class MainActivity : FlutterActivity() {
+                         )
+                     }
+                 }
++                "watchPackageInstall" -> {
++                    val uri = call.argument<String>("uri")
++                    val expectedPackageName = call.argument<String>("expectedPackageName")
++                    if (uri.isNullOrEmpty() || expectedPackageName.isNullOrEmpty()) {
++                        result.error(
++                            "BAD_ARGS",
++                            "Missing uri or expectedPackageName",
++                            null,
++                        )
++                    } else {
++                        watchPackageInstall(uri, expectedPackageName, result)
++                    }
++                }
++                "stopWatchingPackageInstall" -> {
++                    installWatcher?.complete(installed = false, errorCode = null)
++                    result.success(null)
++                }
+                 else -> result.notImplemented()
+             }
+         }
+@@ -347,7 +363,35 @@ class MainActivity : FlutterActivity() {
+                 component = ComponentName(targetPackage, targetActivity)
+             }
+         }
+-        val watcher = InstallWatcher(methodResult, expectedPackageName)
++        val watcher = watchInstall(InstallWatcher(methodResult, expectedPackageName))
++        try {
++            startActivityForResult(intent, THIRD_PARTY_INSTALL_REQUEST_CODE)
++        } catch (e: Exception) {
++            watcher.completeError("INSTALL_ERROR", e.message)
++        }
++    }
++
++    /**
++     * Resolves [methodResult] once the install of [expectedPackageName] from [uri], in Android's
++     * package installer opened by shizuku_apk_installer, is known. Started outside this activity,
++     * the installer reports no result: the package-change broadcast, the cancel grace once focus
++     * returns, or the timeout settles it. The installer's read access to [uri] ends with it.
++     */
++    private fun watchPackageInstall(
++        uri: String,
++        expectedPackageName: String,
++        methodResult: MethodChannel.Result,
++    ) {
++        installWatcher?.complete(installed = false, errorCode = null)
++        watchInstall(
++            InstallWatcher(methodResult, expectedPackageName) {
++                revokeUriPermission(Uri.parse(uri), Intent.FLAG_GRANT_READ_URI_PERMISSION)
++            },
++        )
++    }
++
++    /** Makes [watcher] the tracked handoff: package changes and the hard timeout settle it. */
++    private fun watchInstall(watcher: InstallWatcher): InstallWatcher {
+         installWatcher = watcher
+         registerReceiver(
+             watcher.receiver,
+@@ -361,11 +405,7 @@ class MainActivity : FlutterActivity() {
+             { watcher.complete(installed = false, errorCode = null) },
+             INSTALL_TIMEOUT_MS,
+         )
+-        try {
+-            startActivityForResult(intent, THIRD_PARTY_INSTALL_REQUEST_CODE)
+-        } catch (e: Exception) {
+-            watcher.completeError("INSTALL_ERROR", e.message)
+-        }
++        return watcher
+     }
+ 
+     @Suppress("DEPRECATION")
+diff --git a/assets/translations/en.json b/assets/translations/en.json
+index 89fd5e350..8d275b525 100644
+--- a/assets/translations/en.json
++++ b/assets/translations/en.json
+@@ -608,6 +608,9 @@
+     "shizukuPretendToBeGalaxyStore": "Set Samsung Galaxy Store as the installation source (if Shizuku or Root is used)",
+     "galaxyStoreInstallSourceRequiresShizuku": "Setting Samsung Galaxy Store as the installation source requires Shizuku or Root. Dhizuku is not supported.",
+     "shizukuPretendToBeGooglePlay": "Set Google Play as the installation source (if Shizuku or Root is used)",
++    "shizukuThroughPackageInstaller": "Install through Android's package installer as from Google Play, so that Android Auto lists the app (if Shizuku is used; asks to confirm every install)",
++    "throughPackageInstallerRequiresShizuku": "Installing through Android's package installer requires the Shizuku backend",
++    "throughPackageInstallerSingleApk": "Android's package installer takes a single APK only",
+     "installMethod": "Installation method",
+     "installMethodSystem": "System",
+     "installMethodShizuku": "Shizuku",
+diff --git a/assets/translations/nl.json b/assets/translations/nl.json
+index cf6579e88..d05ff0b6c 100644
+--- a/assets/translations/nl.json
++++ b/assets/translations/nl.json
+@@ -608,6 +608,9 @@
+     "shizukuPretendToBeGalaxyStore": "Set Samsung Galaxy Store as the installation source (if Shizuku or Root is used; overrides the global Google Play setting)",
+     "galaxyStoreInstallSourceRequiresShizuku": "Samsung Galaxy Store instellen als installatiebron vereist Shizuku of root. Dhizuku wordt niet ondersteund.",
+     "shizukuPretendToBeGooglePlay": "Google Play instellen als installatiebron (bij Shizuku of Root)",
++    "shizukuThroughPackageInstaller": "Installeren via Androids eigen installatieprogramma alsof het van Google Play komt, zodat Android Auto de app toont (met Shizuku; vraagt bij elke installatie om bevestiging)",
++    "throughPackageInstallerRequiresShizuku": "Installeren via Androids eigen installatieprogramma werkt alleen met Shizuku",
++    "throughPackageInstallerSingleApk": "Androids eigen installatieprogramma kan maar één APK tegelijk installeren",
+     "installMethod": "Installatiemethode",
+     "installMethodSystem": "Systeem",
+     "installMethodShizuku": "Shizuku",
+diff --git a/lib/app_sources/app_source.dart b/lib/app_sources/app_source.dart
+index 7f2c82b09..3d628fa05 100644
+--- a/lib/app_sources/app_source.dart
++++ b/lib/app_sources/app_source.dart
+@@ -552,6 +552,13 @@ abstract class AppSource {
+         value: false,
+       ),
+     ],
++    [
++      GeneratedFormSwitch(
++        'shizukuThroughPackageInstaller',
++        label: tr('shizukuThroughPackageInstaller'),
++        value: false,
++      ),
++    ],
+     [
+       GeneratedFormSwitch(
+         'allowInsecure',
+diff --git a/lib/installers/shizuku_installer.dart b/lib/installers/shizuku_installer.dart
+index 93176f1ec..52860bf1c 100644
+--- a/lib/installers/shizuku_installer.dart
++++ b/lib/installers/shizuku_installer.dart
+@@ -2,7 +2,9 @@ import 'dart:io';
+ 
+ import 'package:easy_localization/easy_localization.dart';
+ import 'package:obtainium/custom_errors.dart';
++import 'package:obtainium/installers/install_utils.dart';
+ import 'package:obtainium/installers/installer.dart';
++import 'package:obtainium/providers/external_install_bridge.dart';
+ import 'package:obtainium/providers/source_provider.dart';
+ import 'package:shizuku_apk_installer/shizuku_apk_installer.dart';
+ 
+@@ -13,6 +15,22 @@ const int _permissionCheckAttempts = 4;
+ /// Delay between transient binder availability checks.
+ const Duration _permissionCheckRetryDelay = Duration(milliseconds: 500);
+ 
++/// Per-app setting: hand the APK to Android's package installer, started by
++/// the shell, instead of committing the install through Shizuku, with Google
++/// Play as the installer of record unless another store is chosen.
++const String throughPackageInstallerSetting = 'shizukuThroughPackageInstaller';
++
++/// The installer of record for an install through Android's package
++/// installer: [chosen] when a store is chosen, else Google Play, the one
++/// Android Auto accepts.
++String packageInstallerSource(String chosen) =>
++    chosen.isEmpty ? 'com.android.vending' : chosen;
++
++/// Confirmation window (at 500ms intervals) after a package installer
++/// handoff reports an install, and the single check after an inconclusive one.
++const int _confirmAttempts = 60;
++const int _singleCheckAttempts = 2;
++
+ /// Installs via the Shizuku/Dhizuku/Sui binder API for elevated installs with
+ /// no user-facing permission dialog. Supports silent installs.
+ class ShizukuInstaller extends Installer {
+@@ -32,8 +50,10 @@ class ShizukuInstaller extends Installer {
+   @override
+   String get modeKey => 'shizuku';
+ 
++  /// Android's package installer always asks to confirm.
+   @override
+-  Future<bool> canInstallSilently(App app) async => true;
++  Future<bool> canInstallSilently(App app) async =>
++      !app.settings.getBool(throughPackageInstallerSetting);
+ 
+   @override
+   Future<bool> checkPermission() async {
+@@ -84,6 +104,13 @@ class ShizukuInstaller extends Installer {
+         installOptions['installerPackageName'] as String? ?? '';
+     final requestUpdateOwnership =
+         installOptions['requestUpdateOwnership'] as bool? ?? false;
++    if (installOptions['throughPackageInstaller'] == true) {
++      return _installThroughPackageInstaller(
++        apkFilePaths,
++        appId,
++        packageInstallerSource(fakeInstallSource),
++      );
++    }
+     if (fakeInstallSource == 'com.sec.android.app.samsungapps') {
+       if (settingsProvider.shizukuInstallerMode == 'dhizuku') {
+         throw ObtainiumError(tr('galaxyStoreInstallSourceRequiresShizuku'));
+@@ -109,4 +136,52 @@ class ShizukuInstaller extends Installer {
+     }
+     return InstallResult.fromPlatformCode(code);
+   }
++
++  /// Installs through Android's package installer, opened by the shell
++  /// through Shizuku. Android then records the package installer as the
++  /// initiating package and keeps [installSource] as the installer of record,
++  /// as for an install from Google Play; Android Auto on car head units lists
++  /// apps from outside Google Play only then. A session committed through
++  /// Shizuku is initiated by the shell instead.
++  Future<InstallResult> _installThroughPackageInstaller(
++    List<String> apkFilePaths,
++    String appId,
++    String installSource,
++  ) async {
++    if (settingsProvider.shizukuInstallerMode == 'dhizuku') {
++      throw ObtainiumError(tr('throughPackageInstallerRequiresShizuku'));
++    }
++    if (apkFilePaths.length != 1) {
++      throw ObtainiumError(tr('throughPackageInstallerSingleApk'));
++    }
++    final baseline = await captureInstallBaseline(appId);
++    final uri = await ExternalInstallerBridge.instance.contentUriForFile(
++      apkFilePaths.first,
++    );
++    if (uri == null) {
++      throw ObtainiumError(tr('badDownload'));
++    }
++    await _applyBackend();
++    final bridge = ExternalInstallerBridge.instance;
++    final watch = bridge.watchPackageInstall(
++      uri: uri,
++      expectedPackageName: appId,
++    );
++    final error = await ShizukuApkInstaller().openPackageInstaller(
++      uri,
++      installerPackageName: installSource,
++    );
++    if (error != null) {
++      await bridge.stopWatchingPackageInstall();
++      await watch;
++      throw ObtainiumError(error);
++    }
++    final result = await watch;
++    final verified = await waitForPackageInstall(
++      appId,
++      baseline,
++      attempts: result.installed ? _confirmAttempts : _singleCheckAttempts,
++    );
++    return verified ? InstallResult.success() : InstallResult.cancelled();
++  }
+ }
+diff --git a/lib/providers/apps_provider_install.dart b/lib/providers/apps_provider_install.dart
+index a526840cb..a6bdcf958 100644
+--- a/lib/providers/apps_provider_install.dart
++++ b/lib/providers/apps_provider_install.dart
+@@ -1679,6 +1679,9 @@ extension AppsProviderInstall on AppsProvider {
+         ),
+         'requestUpdateOwnership': appEntry.installedInfo == null,
+         'gentleUpdate': needBGWorkaround,
++        'throughPackageInstaller': appEntry.app.settings.getBool(
++          throughPackageInstallerSetting,
++        ),
+       };
+       if (downloadedFile != null) {
+         if (needBGWorkaround) {
+diff --git a/lib/providers/external_install_bridge.dart b/lib/providers/external_install_bridge.dart
+index fca2a869e..3418f7daa 100644
+--- a/lib/providers/external_install_bridge.dart
++++ b/lib/providers/external_install_bridge.dart
+@@ -144,4 +144,30 @@ class ExternalInstallerBridge {
+     }
+     return result;
+   }
++
++  /// Waits for the install of [expectedPackageName] from [uri] in Android's
++  /// package installer, opened by shizuku_apk_installer; ends the installer's
++  /// read access to [uri] once settled. Start it before opening the installer.
++  Future<ExternalInstallResult> watchPackageInstall({
++    required String uri,
++    required String expectedPackageName,
++  }) async {
++    final raw = await _channel.invokeMethod<Map<dynamic, dynamic>>(
++      'watchPackageInstall',
++      {'uri': uri, 'expectedPackageName': expectedPackageName},
++    );
++    final result = externalInstallResultFromNative(raw);
++    if (result == null) {
++      throw PlatformException(
++        code: 'UNAVAILABLE',
++        message: 'Package installer result tracking is unavailable',
++      );
++    }
++    return result;
++  }
++
++  /// Settles a pending [watchPackageInstall] as not installed, for when the
++  /// package installer could not be opened.
++  Future<void> stopWatchingPackageInstall() =>
++      _channel.invokeMethod<void>('stopWatchingPackageInstall');
+ }
+diff --git a/pubspec.lock b/pubspec.lock
+index dd2933228..f5ee46a6a 100644
+--- a/pubspec.lock
++++ b/pubspec.lock
+@@ -1068,11 +1068,11 @@ packages:
+     dependency: "direct main"
+     description:
+       path: "."
+-      ref: "447d88a0d134ec80d986064fdf458b55644d2ab3"
+-      resolved-ref: "447d88a0d134ec80d986064fdf458b55644d2ab3"
+-      url: "https://github.com/ImranR98/shizuku_apk_installer"
++      ref: "7537147091f37ac279349d1b2748e8d02419041f"
++      resolved-ref: "7537147091f37ac279349d1b2748e8d02419041f"
++      url: "https://github.com/meiser79/shizuku_apk_installer"
+     source: git
+-    version: "1.4.0"
++    version: "1.5.0"
+   sky_engine:
+     dependency: transitive
+     description: flutter
+diff --git a/pubspec.yaml b/pubspec.yaml
+index 4023664b9..90c303baf 100644
+--- a/pubspec.yaml
++++ b/pubspec.yaml
+@@ -64,8 +64,8 @@ dependencies:
+       ref: 7efa523a0cb40fb243318450c60dfd0e882e6b0c
+   shizuku_apk_installer: # TODO: Forked dependency; watch upstream for releases
+     git:
+-      url: https://github.com/ImranR98/shizuku_apk_installer
+-      ref: 447d88a0d134ec80d986064fdf458b55644d2ab3
++      url: https://github.com/meiser79/shizuku_apk_installer
++      ref: 7537147091f37ac279349d1b2748e8d02419041f
+   markdown: ^7.3.1
+   flutter_typeahead: ^7.0.1
+   battery_plus: ^7.1.2
+diff --git a/test/external_install_bridge_test.dart b/test/external_install_bridge_test.dart
+index d336db735..84c7c5df1 100644
+--- a/test/external_install_bridge_test.dart
++++ b/test/external_install_bridge_test.dart
+@@ -74,4 +74,44 @@ void main() {
+       );
+     });
+   });
++
++  group('watchPackageInstall', () {
++    testWidgets('watches the expected package and returns the result', (
++      tester,
++    ) async {
++      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (
++        call,
++      ) async {
++        expect(call.method, 'watchPackageInstall');
++        expect(
++          call.arguments['uri'],
++          'content://dev.imranr.obtainium.probe/sample.apk',
++        );
++        expect(call.arguments['expectedPackageName'], 'com.example.app');
++        return {'installed': true, 'errorCode': null};
++      });
++
++      final result = await ExternalInstallerBridge.instance.watchPackageInstall(
++        uri: 'content://dev.imranr.obtainium.probe/sample.apk',
++        expectedPackageName: 'com.example.app',
++      );
++
++      expect(result.installed, isTrue);
++    });
++
++    testWidgets('throws when the native payload is missing', (tester) async {
++      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
++        channel,
++        (call) async => null,
++      );
++
++      expect(
++        ExternalInstallerBridge.instance.watchPackageInstall(
++          uri: 'content://dev.imranr.obtainium.probe/sample.apk',
++          expectedPackageName: 'com.example.app',
++        ),
++        throwsA(isA<PlatformException>()),
++      );
++    });
++  });
+ }
+diff --git a/test/shizuku_backend_test.dart b/test/shizuku_backend_test.dart
+index bef46d439..089e5b8fd 100644
+--- a/test/shizuku_backend_test.dart
++++ b/test/shizuku_backend_test.dart
+@@ -1,6 +1,7 @@
+ import 'package:flutter_test/flutter_test.dart';
+ import 'package:obtainium/custom_errors.dart';
+ import 'package:obtainium/installers/shizuku_installer.dart';
++import 'package:obtainium/models/app.dart';
+ import 'package:obtainium/providers/settings_provider.dart';
+ import 'package:shared_preferences/shared_preferences.dart';
+ import 'package:shizuku_apk_installer/shizuku_apk_installer_platform_interface.dart';
+@@ -179,4 +180,55 @@ void main() {
+       expect(fake.mode, 'auto');
+     },
+   );
++
++  group('through Android\'s package installer', () {
++    App app(bool through) => App(
++      id: 'com.example.app',
++      url: 'https://example.com/app',
++      author: 'Author',
++      name: 'App',
++      latestVersion: '1.0.0',
++      preferredApkIndex: 0,
++      additionalSettings: {throughPackageInstallerSetting: through},
++    );
++
++    test('is never silent, as the package installer asks', () async {
++      final installer = ShizukuInstaller(settings);
++      expect(await installer.canInstallSilently(app(false)), isTrue);
++      expect(await installer.canInstallSilently(app(true)), isFalse);
++    });
++
++    test('is rejected for the Dhizuku backend', () async {
++      settings.shizukuInstallerMode = 'dhizuku';
++      await expectLater(
++        ShizukuInstaller(settings).installApk(
++          ['/tmp/base.apk'],
++          appId: 'com.example.app',
++          installOptions: {'throughPackageInstaller': true},
++        ),
++        throwsA(isA<ObtainiumError>()),
++      );
++      expect(fake.installs, isEmpty);
++    });
++
++    test('uses Google Play unless another store is chosen', () {
++      expect(packageInstallerSource(''), 'com.android.vending');
++      expect(
++        packageInstallerSource('com.sec.android.app.samsungapps'),
++        'com.sec.android.app.samsungapps',
++      );
++    });
++
++    test('takes a single APK only', () async {
++      await expectLater(
++        ShizukuInstaller(settings).installApk(
++          ['/tmp/base.apk', '/tmp/split.apk'],
++          appId: 'com.example.app',
++          installOptions: {'throughPackageInstaller': true},
++        ),
++        throwsA(isA<ObtainiumError>()),
++      );
++      expect(fake.installs, isEmpty);
++    });
++  });
+ }
