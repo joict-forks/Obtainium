@@ -1,4 +1,4 @@
-From 049c61e8523c67b94052c60f632921cc228f9de0 Mon Sep 17 00:00:00 2001
+From 37059b003162850154c12ea2c3c862fc1820aa8e Mon Sep 17 00:00:00 2001
 From: jorisdejosselin <joris@joict.nl>
 Date: Thu, 24 Dec 2026 15:42:23 +0100
 Subject: [PATCH] Search in the settings
@@ -9,11 +9,11 @@ Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
 Claude-Session: https://claude.ai/code/session_01NfuJdnTS2gzmwtVheb8eaX
 ---
  lib/components/generated_form_renderer.dart |  18 +-
- lib/components/settings_search.dart         | 180 ++++++++++++++++++++
+ lib/components/settings_search.dart         | 197 ++++++++++++++++++++
  lib/pages/app_additional_options.dart       |  14 ++
  lib/pages/settings.dart                     |  52 +++++-
- test/settings_search_test.dart              | 105 ++++++++++++
- 5 files changed, 363 insertions(+), 6 deletions(-)
+ test/settings_search_test.dart              | 166 +++++++++++++++++
+ 5 files changed, 441 insertions(+), 6 deletions(-)
  create mode 100644 lib/components/settings_search.dart
  create mode 100644 test/settings_search_test.dart
 
@@ -76,15 +76,17 @@ index 4868622b..41076964 100644
          );
 diff --git a/lib/components/settings_search.dart b/lib/components/settings_search.dart
 new file mode 100644
-index 00000000..59a68475
+index 00000000..087860a7
 --- /dev/null
 +++ b/lib/components/settings_search.dart
-@@ -0,0 +1,180 @@
+@@ -0,0 +1,197 @@
 +import 'package:easy_localization/easy_localization.dart';
 +import 'package:material_ui/material_ui.dart';
 +import 'package:obtainium/components/generated_form_renderer.dart';
 +import 'package:obtainium/components/ui_widgets.dart';
++import 'package:obtainium/providers/settings_provider.dart';
 +import 'package:obtainium/theme.dart';
++import 'package:provider/provider.dart';
 +
 +/// Whether every word of [query] is somewhere in [text].
 +bool matchesSettingsQuery(String text, String query) {
@@ -147,6 +149,7 @@ index 00000000..59a68475
 +      '${settingText(w.label, describe)} '
 +          '${w.dropdownMenuEntries.map((e) => e.label).join(' ')}',
 +    ButtonStyleButton() => settingText(w.child, describe),
++    SegmentedButton() => w.segments.map((s) => s.tooltip ?? '').join(' '),
 +    SingleChildRenderObjectWidget() => settingText(w.child, describe),
 +    MultiChildRenderObjectWidget() => all(w.children),
 +    _ => '',
@@ -154,7 +157,7 @@ index 00000000..59a68475
 +}
 +
 +/// The tiles of [section], a settings page, that match [query], under their
-+/// headers. A tile is the one from the page itself, so it works the same.
++/// headers; a matching header keeps all its tiles. A tile is the one from the page itself, so it works the same.
 +List<Widget> filterSettings(
 +  Widget section,
 +  String query, {
@@ -169,13 +172,18 @@ index 00000000..59a68475
 +  final kept = <Widget>[];
 +  final keys = <Key>[];
 +  Widget? pendingHeader;
++  var wholeSection = false;
 +  for (var i = 0; i < flat.length; i++) {
 +    var w = flat[i];
 +    if (w is SectionHeader) {
 +      pendingHeader = w;
++      wholeSection = matchesSettingsQuery(w.label, query);
 +      continue;
 +    }
-+    if (w is GeneratedForm) {
++    if (w is SizedBox) continue;
++    if (wholeSection) {
++      // Kept as it is.
++    } else if (w is GeneratedForm) {
 +      if (filterFormRows(w.items, query).isEmpty) continue;
 +      w = GeneratedForm(
 +        items: w.items,
@@ -184,8 +192,7 @@ index 00000000..59a68475
 +        joinedTiles: w.joinedTiles,
 +        filter: query,
 +      );
-+    } else if (w is SizedBox ||
-+        !matchesSettingsQuery(settingText(w, describe), query)) {
++    } else if (!matchesSettingsQuery(settingText(w, describe), query)) {
 +      continue;
 +    }
 +    if (pendingHeader != null) {
@@ -232,10 +239,8 @@ index 00000000..59a68475
 +  }
 +
 +  @override
-+  Widget build(BuildContext context) => TvTextFieldFocus(
-+    textFocusNode: _focus,
-+    borderRadius: AppRadii.xlarge,
-+    child: TextField(
++  Widget build(BuildContext context) {
++    final field = TextField(
 +      focusNode: _focus,
 +      controller: _controller,
 +      onChanged: _changed,
@@ -257,8 +262,20 @@ index 00000000..59a68475
 +          borderRadius: BorderRadius.all(Radius.circular(28)),
 +        ),
 +      ),
-+    ),
-+  );
++    );
++    // The wrapper only lets a remote's OK button into the field, not a tap.
++    if (!context.read<SettingsProvider>().isTV) {
++      return ClipRRect(
++        borderRadius: BorderRadius.circular(AppRadii.xlarge),
++        child: field,
++      );
++    }
++    return TvTextFieldFocus(
++      textFocusNode: _focus,
++      borderRadius: AppRadii.xlarge,
++      child: field,
++    );
++  }
 +}
 diff --git a/lib/pages/app_additional_options.dart b/lib/pages/app_additional_options.dart
 index 6e30922a..18add59e 100644
@@ -394,10 +411,10 @@ index 2c2583c7..a9c7af40 100644
      final bool hasSourceSpecificSettings = context
 diff --git a/test/settings_search_test.dart b/test/settings_search_test.dart
 new file mode 100644
-index 00000000..2621d580
+index 00000000..5512cf20
 --- /dev/null
 +++ b/test/settings_search_test.dart
-@@ -0,0 +1,105 @@
+@@ -0,0 +1,166 @@
 +import 'package:flutter_test/flutter_test.dart';
 +import 'package:material_ui/material_ui.dart';
 +import 'package:obtainium/components/generated_form_renderer.dart';
@@ -463,6 +480,46 @@ index 00000000..2621d580
 +    expect(find.text('Parallel downloads'), findsNothing);
 +  });
 +
++  test('a matching header keeps its section, and a choice is found by the '
++      'names of its buttons', () {
++    final section = Column(
++      children: [
++        const SectionHeader('Theme'),
++        CardTile(
++          child: Row(
++            children: [
++              const Text('Mode'),
++              SegmentedButton<int>(
++                segments: const [
++                  ButtonSegment(
++                    value: 1,
++                    icon: Icon(Icons.sunny),
++                    tooltip: 'Light',
++                  ),
++                  ButtonSegment(
++                    value: 2,
++                    icon: Icon(Icons.nightlight),
++                    tooltip: 'Dark',
++                  ),
++                ],
++                selected: const {1},
++              ),
++            ],
++          ),
++        ),
++        toggle('Pure black'),
++        const SectionHeader('Language'),
++        toggle('Force English'),
++      ],
++    );
++    int found(String q) =>
++        filterSettings(section, q, title: 'Appearance').length;
++
++    expect(found('theme'), 3);
++    expect(found('dark mode'), 2);
++    expect(found('english'), 2);
++  });
++
 +  testWidgets('a filtered form keeps the values of hidden options', (
 +    tester,
 +  ) async {
@@ -501,6 +558,27 @@ index 00000000..2621d580
 +    expect(find.byType(Switch), findsNWidgets(2));
 +    await tester.pumpWidget(form(''));
 +    expect(find.text('arm64'), findsOneWidget);
++  });
++
++  testWidgets('a tap on a phone opens the field for typing, and clear empties '
++      'it', (tester) async {
++    var query = '';
++    await tester.pumpWidget(
++      page(SettingsSearchField(onChanged: (value) => query = value)),
++    );
++
++    await tester.tap(find.byType(TextField));
++    await tester.pump();
++    expect(tester.testTextInput.isVisible, isTrue);
++
++    tester.testTextInput.enterText('theme ');
++    await tester.pump();
++    expect(query, 'theme');
++
++    await tester.tap(find.byIcon(Icons.close_rounded));
++    await tester.pump();
++    expect(query, isEmpty);
++    expect(find.text('theme '), findsNothing);
 +  });
 +}
 -- 
