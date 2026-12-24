@@ -1,0 +1,586 @@
+From 37059b003162850154c12ea2c3c862fc1820aa8e Mon Sep 17 00:00:00 2001
+From: jorisdejosselin <joris@joict.nl>
+Date: Thu, 24 Dec 2026 15:42:23 +0100
+Subject: [PATCH] Search in the settings
+
+A search field on the settings page and on an app's additional options. Results are the real tiles, so a setting can be changed right there; options hidden by the search keep their values.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01NfuJdnTS2gzmwtVheb8eaX
+---
+ lib/components/generated_form_renderer.dart |  18 +-
+ lib/components/settings_search.dart         | 197 ++++++++++++++++++++
+ lib/pages/app_additional_options.dart       |  14 ++
+ lib/pages/settings.dart                     |  52 +++++-
+ test/settings_search_test.dart              | 166 +++++++++++++++++
+ 5 files changed, 441 insertions(+), 6 deletions(-)
+ create mode 100644 lib/components/settings_search.dart
+ create mode 100644 test/settings_search_test.dart
+
+diff --git a/lib/components/generated_form_renderer.dart b/lib/components/generated_form_renderer.dart
+index 4868622b..41076964 100644
+--- a/lib/components/generated_form_renderer.dart
++++ b/lib/components/generated_form_renderer.dart
+@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
+ import 'package:flutter/services.dart';
+ import 'package:obtainium/custom_errors.dart';
+ import 'package:obtainium/components/generated_form_model.dart';
++import 'package:obtainium/components/settings_search.dart';
+ import 'package:obtainium/components/ui_widgets.dart';
+ import 'package:obtainium/providers/settings_provider.dart';
+ import 'package:obtainium/theme.dart';
+@@ -26,6 +27,7 @@ class GeneratedForm extends StatefulWidget {
+     this.noTilePadding = false,
+     this.autofocusFirstTextField = false,
+     this.joinedTiles = true,
++    this.filter = '',
+   });
+ 
+   final List<List<GeneratedFormItem>> items;
+@@ -35,6 +37,9 @@ class GeneratedForm extends StatefulWidget {
+   final bool noTilePadding;
+   final bool joinedTiles;
+ 
++  /// Shows only the rows that match this search; the others keep their values.
++  final String filter;
++
+   /// On TV, focuses the first text field's wrapper when the form is built so
+   /// pages do not open without a focus ring.
+   final bool autofocusFirstTextField;
+@@ -790,7 +795,7 @@ class _GeneratedFormState extends State<GeneratedForm> {
+ 
+   @override
+   Widget build(BuildContext context) {
+-    final visibleRows = _visibleRows();
++    final visibleRows = filterFormRows(_visibleRows(), widget.filter);
+     final List<Widget> inputRowWidgets = [];
+     for (var r = 0; r < visibleRows.length; r++) {
+       final List<Widget> rowItems = [];
+@@ -800,10 +805,13 @@ class _GeneratedFormState extends State<GeneratedForm> {
+         }
+         rowItems.add(
+           Expanded(
+-            child: _buildItem(
+-              visibleRows[r][e],
+-              isFirst: r == 0,
+-              isLast: r == visibleRows.length - 1,
++            child: KeyedSubtree(
++              key: ValueKey(visibleRows[r][e].key),
++              child: _buildItem(
++                visibleRows[r][e],
++                isFirst: r == 0,
++                isLast: r == visibleRows.length - 1,
++              ),
+             ),
+           ),
+         );
+diff --git a/lib/components/settings_search.dart b/lib/components/settings_search.dart
+new file mode 100644
+index 00000000..087860a7
+--- /dev/null
++++ b/lib/components/settings_search.dart
+@@ -0,0 +1,197 @@
++import 'package:easy_localization/easy_localization.dart';
++import 'package:material_ui/material_ui.dart';
++import 'package:obtainium/components/generated_form_renderer.dart';
++import 'package:obtainium/components/ui_widgets.dart';
++import 'package:obtainium/providers/settings_provider.dart';
++import 'package:obtainium/theme.dart';
++import 'package:provider/provider.dart';
++
++/// Whether every word of [query] is somewhere in [text].
++bool matchesSettingsQuery(String text, String query) {
++  final haystack = text.toLowerCase();
++  return query
++      .toLowerCase()
++      .split(RegExp(r'\s+'))
++      .every((word) => haystack.contains(word));
++}
++
++/// The rows of a form that match [query]: a matching header keeps its whole
++/// section, and a matching option keeps the header above it.
++List<List<GeneratedFormItem>> filterFormRows(
++  List<List<GeneratedFormItem>> rows,
++  String query,
++) {
++  if (query.trim().isEmpty) return rows;
++  final result = <List<GeneratedFormItem>>[];
++  List<GeneratedFormItem>? pendingHeader;
++  var wholeSection = false;
++  for (final row in rows) {
++    final matches = row.any(
++      (item) => matchesSettingsQuery(_formText(item), query),
++    );
++    if (row.isNotEmpty && row.first is GeneratedFormHeader) {
++      pendingHeader = row;
++      wholeSection = matches;
++    } else if (matches || wholeSection) {
++      if (pendingHeader != null) result.add(pendingHeader);
++      pendingHeader = null;
++      result.add(row);
++    }
++  }
++  return result;
++}
++
++String _formText(GeneratedFormItem item) => [
++  tr(item.label),
++  if (item is GeneratedFormSwitch && item.subtitle != null) tr(item.subtitle!),
++  if (item is GeneratedFormSwitch && item.helpTextKey != null)
++    tr(item.helpTextKey!),
++].join(' ');
++
++/// The text a settings tile shows, read from the widgets it is made of.
++/// [describe] names tiles that only build their text later.
++String settingText(Widget? w, [String? Function(Widget)? describe]) {
++  if (w == null) return '';
++  final described = describe?.call(w);
++  if (described != null) return described;
++  String all(Iterable<Widget?> ws) =>
++      ws.map((e) => settingText(e, describe)).join(' ');
++  return switch (w) {
++    Text() => w.data ?? '',
++    ToggleTile() => '${w.label} ${all([w.subtitle, ...w.helpWidgets])}',
++    CardTile() => settingText(w.child, describe),
++    ConnectedCard() => settingText(w.child, describe),
++    TvFocusRing() => settingText(w.child, describe),
++    ListTile() => all([w.title, w.subtitle]),
++    TvDropdownMenu() =>
++      '${settingText(w.label, describe)} '
++          '${w.dropdownMenuEntries.map((e) => e.label).join(' ')}',
++    ButtonStyleButton() => settingText(w.child, describe),
++    SegmentedButton() => w.segments.map((s) => s.tooltip ?? '').join(' '),
++    SingleChildRenderObjectWidget() => settingText(w.child, describe),
++    MultiChildRenderObjectWidget() => all(w.children),
++    _ => '',
++  };
++}
++
++/// The tiles of [section], a settings page, that match [query], under their
++/// headers; a matching header keeps all its tiles. A tile is the one from the page itself, so it works the same.
++List<Widget> filterSettings(
++  Widget section,
++  String query, {
++  required String title,
++  String? Function(Widget)? describe,
++}) {
++  final flat = <Widget>[];
++  void flatten(Widget w) =>
++      w is Column ? w.children.forEach(flatten) : flat.add(w);
++  flatten(section);
++
++  final kept = <Widget>[];
++  final keys = <Key>[];
++  Widget? pendingHeader;
++  var wholeSection = false;
++  for (var i = 0; i < flat.length; i++) {
++    var w = flat[i];
++    if (w is SectionHeader) {
++      pendingHeader = w;
++      wholeSection = matchesSettingsQuery(w.label, query);
++      continue;
++    }
++    if (w is SizedBox) continue;
++    if (wholeSection) {
++      // Kept as it is.
++    } else if (w is GeneratedForm) {
++      if (filterFormRows(w.items, query).isEmpty) continue;
++      w = GeneratedForm(
++        items: w.items,
++        onValueChanges: w.onValueChanges,
++        tileMode: w.tileMode,
++        joinedTiles: w.joinedTiles,
++        filter: query,
++      );
++    } else if (!matchesSettingsQuery(settingText(w, describe), query)) {
++      continue;
++    }
++    if (pendingHeader != null) {
++      kept.add(pendingHeader);
++      keys.add(ValueKey('$title/header/$i'));
++      pendingHeader = null;
++    }
++    kept.add(w);
++    keys.add(ValueKey('$title/$i'));
++  }
++  if (kept.isEmpty) return const [];
++  final shaped = shapeCardTiles(kept);
++  return [
++    if (kept.first is! SectionHeader) SectionHeader(title),
++    // Keyed, so a slider or menu keeps its own state while the results change.
++    for (var i = 0; i < shaped.length; i++)
++      KeyedSubtree(key: keys[i], child: shaped[i]),
++  ];
++}
++
++class SettingsSearchField extends StatefulWidget {
++  const SettingsSearchField({super.key, required this.onChanged});
++
++  final ValueChanged<String> onChanged;
++
++  @override
++  State<SettingsSearchField> createState() => _SettingsSearchFieldState();
++}
++
++class _SettingsSearchFieldState extends State<SettingsSearchField> {
++  final _controller = TextEditingController();
++  final _focus = FocusNode();
++
++  @override
++  void dispose() {
++    _controller.dispose();
++    _focus.dispose();
++    super.dispose();
++  }
++
++  void _changed(String value) {
++    setState(() {});
++    widget.onChanged(value.trim());
++  }
++
++  @override
++  Widget build(BuildContext context) {
++    final field = TextField(
++      focusNode: _focus,
++      controller: _controller,
++      onChanged: _changed,
++      textInputAction: TextInputAction.search,
++      decoration: InputDecoration(
++        hintText: tr('searchX', args: [tr('settings').toLowerCase()]),
++        prefixIcon: const Icon(Icons.search_rounded),
++        suffixIcon: _controller.text.isEmpty
++            ? null
++            : IconButton(
++                icon: const Icon(Icons.close_rounded),
++                tooltip: MaterialLocalizations.of(context).clearButtonTooltip,
++                onPressed: () {
++                  _controller.clear();
++                  _changed('');
++                },
++              ),
++        border: const OutlineInputBorder(
++          borderRadius: BorderRadius.all(Radius.circular(28)),
++        ),
++      ),
++    );
++    // The wrapper only lets a remote's OK button into the field, not a tap.
++    if (!context.read<SettingsProvider>().isTV) {
++      return ClipRRect(
++        borderRadius: BorderRadius.circular(AppRadii.xlarge),
++        child: field,
++      );
++    }
++    return TvTextFieldFocus(
++      textFocusNode: _focus,
++      borderRadius: AppRadii.xlarge,
++      child: field,
++    );
++  }
++}
+diff --git a/lib/pages/app_additional_options.dart b/lib/pages/app_additional_options.dart
+index 6e30922a..18add59e 100644
+--- a/lib/pages/app_additional_options.dart
++++ b/lib/pages/app_additional_options.dart
+@@ -2,11 +2,13 @@ import 'package:easy_localization/easy_localization.dart';
+ import 'package:material_ui/material_ui.dart';
+ import 'package:obtainium/components/auto_disabled_setting_notice.dart';
+ import 'package:obtainium/components/generated_form_renderer.dart';
++import 'package:obtainium/components/settings_search.dart';
+ import 'package:obtainium/components/ui_widgets.dart';
+ import 'package:obtainium/custom_errors.dart';
+ import 'package:obtainium/models/version_plan.dart';
+ import 'package:obtainium/providers/apps_provider.dart';
+ import 'package:obtainium/providers/source_provider.dart';
++import 'package:obtainium/theme.dart';
+ import 'package:obtainium/utils/nav_helper.dart';
+ import 'package:provider/provider.dart';
+ 
+@@ -244,6 +246,7 @@ class _AdditionalOptionsPage extends StatefulWidget {
+ class _AdditionalOptionsPageState extends State<_AdditionalOptionsPage> {
+   final Map<String, dynamic> _formValues = {};
+   int _formGeneration = 0;
++  String _query = '';
+ 
+   @override
+   void initState() {
+@@ -327,10 +330,21 @@ class _AdditionalOptionsPageState extends State<_AdditionalOptionsPage> {
+                       onKeepOff: (setting) =>
+                           _handleNoticeAction(setting, false),
+                     ),
++                  SettingsSearchField(
++                    onChanged: (query) => setState(() => _query = query),
++                  ),
++                  const SizedBox(height: AppSpacings.sm),
++                  if (_query.isNotEmpty &&
++                      filterFormRows(widget.items, _query).isEmpty)
++                    EmptyState(
++                      icon: Icons.search_off_rounded,
++                      message: tr('noResults'),
++                    ),
+                   TvInitialFocus(
+                     child: GeneratedForm(
+                       key: ValueKey('additional-options-$_formGeneration'),
+                       tileMode: true,
++                      filter: _query,
+                       items: _formGeneration == 0
+                           ? widget.items
+                           : cloneFormItems(widget.items)
+diff --git a/lib/pages/settings.dart b/lib/pages/settings.dart
+index 2c2583c7..a9c7af40 100644
+--- a/lib/pages/settings.dart
++++ b/lib/pages/settings.dart
+@@ -8,6 +8,7 @@ import 'package:shizuku_apk_installer/shizuku_apk_installer.dart'
+     hide InstallerMode;
+ import 'package:obtainium/components/category_editor.dart';
+ import 'package:material_ui/material_ui.dart';
++import 'package:obtainium/components/settings_search.dart';
+ import 'package:obtainium/components/ui_widgets.dart';
+ import 'package:obtainium/components/generated_form_renderer.dart';
+ import 'package:obtainium/custom_errors.dart';
+@@ -63,6 +64,7 @@ class _SettingsPageState extends State<SettingsPage> {
+   int? androidSdkInt;
+   int _installerCheckSeq = 0;
+   bool _isRunningBgCheck = false;
++  String _query = '';
+ 
+   @override
+   void initState() {
+@@ -306,7 +308,19 @@ class _SettingsPageState extends State<SettingsPage> {
+                       padding: EdgeInsets.symmetric(vertical: 48),
+                       child: Center(child: CircularProgressIndicator()),
+                     )
+-                  : _buildLandingList(context, sdk, showBgSection),
++                  : Column(
++                      crossAxisAlignment: CrossAxisAlignment.stretch,
++                      children: [
++                        SettingsSearchField(
++                          onChanged: (query) => setState(() => _query = query),
++                        ),
++                        const SizedBox(height: AppSpacings.sm),
++                        if (_query.isEmpty)
++                          _buildLandingList(context, sdk, showBgSection)
++                        else
++                          _buildSearchResults(context, sdk, showBgSection),
++                      ],
++                    ),
+             ),
+           ),
+           SliverToBoxAdapter(
+@@ -317,6 +331,42 @@ class _SettingsPageState extends State<SettingsPage> {
+     );
+   }
+ 
++  Widget _buildSearchResults(
++    BuildContext context,
++    int sdk,
++    bool showBgSection,
++  ) {
++    String? describe(Widget w) => switch (w) {
++      _UpdateIntervalSliderTile() => tr('bgUpdateCheckInterval'),
++      _MinimumUpdateAgeSliderTile() => tr('minimumUpdateAgeDays'),
++      _ExternalInstallerTile() => tr('chooseExternalInstaller'),
++      _LocaleDropdown() => tr('language'),
++      _ColourSchemeDropdown() => tr('colourScheme'),
++      CategoryManager() => tr('categories'),
++      _ => null,
++    };
++    final results = [
++      for (final (title, section) in [
++        (tr('settings'), _buildLandingList(context, sdk, showBgSection)),
++        (tr('updates'), _buildUpdatesSection(context, showBgSection, sdk)),
++        (tr('sourceSpecific'), _buildSourceSpecificForm(context)),
++        (tr('appearance'), _buildAppearanceSection(context)),
++      ])
++        ...filterSettings(section, _query, title: title, describe: describe),
++    ];
++    if (results.isEmpty) {
++      return EmptyState(
++        icon: Icons.search_off_rounded,
++        message: tr('noResults'),
++      );
++    }
++    return Column(
++      crossAxisAlignment: CrossAxisAlignment.stretch,
++      spacing: AppSpacings.connectedGap,
++      children: results,
++    );
++  }
++
+   Widget _buildLandingList(BuildContext context, int sdk, bool showBgSection) {
+     final settingsProvider = context.read<SettingsProvider>();
+     final bool hasSourceSpecificSettings = context
+diff --git a/test/settings_search_test.dart b/test/settings_search_test.dart
+new file mode 100644
+index 00000000..5512cf20
+--- /dev/null
++++ b/test/settings_search_test.dart
+@@ -0,0 +1,166 @@
++import 'package:flutter_test/flutter_test.dart';
++import 'package:material_ui/material_ui.dart';
++import 'package:obtainium/components/generated_form_renderer.dart';
++import 'package:obtainium/components/settings_search.dart';
++import 'package:obtainium/components/ui_widgets.dart';
++import 'package:obtainium/providers/settings_provider.dart';
++import 'package:provider/provider.dart';
++
++ToggleTile toggle(String label, {String? help}) => ToggleTile(
++  label: label,
++  value: false,
++  onChanged: (_) {},
++  helpWidgets: [if (help != null) Text(help)],
++);
++
++Widget page(Widget child) => ChangeNotifierProvider(
++  create: (_) => SettingsProvider(),
++  child: MaterialApp(
++    home: Scaffold(body: SingleChildScrollView(child: child)),
++  ),
++);
++
++void main() {
++  test('needs every word, in any order and case', () {
++    expect(
++      matchesSettingsQuery('Check for updates on start', 'START check'),
++      isTrue,
++    );
++    expect(
++      matchesSettingsQuery('Check for updates on start', 'check wifi'),
++      isFalse,
++    );
++  });
++
++  testWidgets('keeps matching tiles under their own header', (tester) async {
++    final section = Column(
++      children: shapeCardTiles([
++        const SectionHeader('Background'),
++        toggle('Silent installs', help: 'Needs battery access'),
++        const SectionHeader('Installation'),
++        toggle('Parallel downloads'),
++        const CardTile(
++          child: TvDropdownMenu<int>(
++            initialSelection: 1,
++            label: Text('Install method'),
++            dropdownMenuEntries: [
++              DropdownMenuEntry(value: 1, label: 'Shizuku'),
++            ],
++          ),
++        ),
++      ]),
++    );
++    List<Widget> find_(String q) =>
++        filterSettings(section, q, title: 'Updates');
++
++    expect(find_('nothing like this'), isEmpty);
++    expect(find_('shizuku'), hasLength(2));
++
++    await tester.pumpWidget(page(Column(children: find_('battery'))));
++    expect(find.text('Background'), findsOneWidget);
++    expect(find.text('Silent installs'), findsOneWidget);
++    expect(find.text('Installation'), findsNothing);
++    expect(find.text('Parallel downloads'), findsNothing);
++  });
++
++  test('a matching header keeps its section, and a choice is found by the '
++      'names of its buttons', () {
++    final section = Column(
++      children: [
++        const SectionHeader('Theme'),
++        CardTile(
++          child: Row(
++            children: [
++              const Text('Mode'),
++              SegmentedButton<int>(
++                segments: const [
++                  ButtonSegment(
++                    value: 1,
++                    icon: Icon(Icons.sunny),
++                    tooltip: 'Light',
++                  ),
++                  ButtonSegment(
++                    value: 2,
++                    icon: Icon(Icons.nightlight),
++                    tooltip: 'Dark',
++                  ),
++                ],
++                selected: const {1},
++              ),
++            ],
++          ),
++        ),
++        toggle('Pure black'),
++        const SectionHeader('Language'),
++        toggle('Force English'),
++      ],
++    );
++    int found(String q) =>
++        filterSettings(section, q, title: 'Appearance').length;
++
++    expect(found('theme'), 3);
++    expect(found('dark mode'), 2);
++    expect(found('english'), 2);
++  });
++
++  testWidgets('a filtered form keeps the values of hidden options', (
++    tester,
++  ) async {
++    Map<String, dynamic> values = {};
++    final items = <List<GeneratedFormItem>>[
++      [GeneratedFormHeader(label: 'Filters')],
++      [
++        GeneratedFormTextField('regex', label: 'APK filter', required: false)
++          ..value = 'arm64',
++      ],
++      [GeneratedFormHeader(label: 'Installation')],
++      [GeneratedFormSwitch('auto', label: 'Android Auto', value: false)],
++      [GeneratedFormSwitch('root', label: 'Use root', value: true)],
++    ];
++    Widget form(String filter) => page(
++      GeneratedForm(
++        items: items,
++        tileMode: true,
++        filter: filter,
++        onValueChanges: (v, valid, isBuilding) => values = Map.of(v),
++      ),
++    );
++    await tester.pumpWidget(form(''));
++    expect(find.byType(Switch), findsNWidgets(2));
++
++    await tester.pumpWidget(form('auto'));
++    expect(find.text('Installation'), findsOneWidget);
++    expect(find.text('Filters'), findsNothing);
++    await tester.tap(find.byType(Switch));
++    await tester.pumpAndSettle();
++    expect(values, containsPair('auto', true));
++    expect(values, containsPair('regex', 'arm64'));
++    expect(values, containsPair('root', true));
++
++    await tester.pumpWidget(form('installation'));
++    expect(find.byType(Switch), findsNWidgets(2));
++    await tester.pumpWidget(form(''));
++    expect(find.text('arm64'), findsOneWidget);
++  });
++
++  testWidgets('a tap on a phone opens the field for typing, and clear empties '
++      'it', (tester) async {
++    var query = '';
++    await tester.pumpWidget(
++      page(SettingsSearchField(onChanged: (value) => query = value)),
++    );
++
++    await tester.tap(find.byType(TextField));
++    await tester.pump();
++    expect(tester.testTextInput.isVisible, isTrue);
++
++    tester.testTextInput.enterText('theme ');
++    await tester.pump();
++    expect(query, 'theme');
++
++    await tester.tap(find.byIcon(Icons.close_rounded));
++    await tester.pump();
++    expect(query, isEmpty);
++    expect(find.text('theme '), findsNothing);
++  });
++}
+-- 
+2.56.1
+
