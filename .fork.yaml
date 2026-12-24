@@ -8,7 +8,7 @@ consumers:
     what: Obtainium (dev.imranr.obtainium)
 patches:
   - file: 0001-install-through-android-s-package-instal.patch
-    why: Android Auto on the motorcycle only lists an app when Android records Google Play as its installer and the package installer as what started it; an install through Shizuku is recorded as started by the shell.
+    why: Android Auto on the motorcycle only lists an app when Android records Google Play as its installer and the package installer as what started it; an install through Shizuku is recorded as started by the shell. Also forbids unencrypted traffic to rustore.ru, because Shizuku cannot start its helper in Obtainium's process otherwise (Android refuses the per-domain network rule there).
     upstream: https://github.com/ImranR98/Obtainium/pull/3614
   - file: 0002-search-in-the-settings.patch
     why: The settings page and an app's additional options are long lists; a search field finds a setting without scrolling through all of them.
